@@ -467,6 +467,17 @@ public class ResourceWebHandler implements WebHandler, InitializingBean {
 				if (isInvalidPath(decodedPath)) {
 					return true;
 				}
+				if (decodedPath.contains("%")) {
+					// Guard against multiple levels of encoding
+					decodedPath = URLDecoder.decode(decodedPath, "UTF-8");
+					if (isInvalidPath(decodedPath)) {
+						return true;
+					}
+					decodedPath = processPath(decodedPath);
+					if (isInvalidPath(decodedPath)) {
+						return true;
+					}
+				}
 			}
 			catch (IllegalArgumentException ex) {
 				// May not be possible to decode...

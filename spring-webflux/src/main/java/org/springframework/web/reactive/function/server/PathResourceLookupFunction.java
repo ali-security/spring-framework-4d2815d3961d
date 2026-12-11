@@ -179,6 +179,17 @@ class PathResourceLookupFunction implements Function<ServerRequest, Mono<Resourc
 				if (isInvalidPath(decodedPath)) {
 					return true;
 				}
+				if (decodedPath.contains("%")) {
+					// Guard against multiple levels of encoding
+					decodedPath = URLDecoder.decode(decodedPath, StandardCharsets.UTF_8.name());
+					if (isInvalidPath(decodedPath)) {
+						return true;
+					}
+					decodedPath = processPath(decodedPath);
+					if (isInvalidPath(decodedPath)) {
+						return true;
+					}
+				}
 			}
 			catch (IllegalArgumentException ex) {
 				// May not be possible to decode...
@@ -225,6 +236,13 @@ class PathResourceLookupFunction implements Function<ServerRequest, Mono<Resourc
 				String decodedPath = URLDecoder.decode(resourcePath, StandardCharsets.UTF_8.name());
 				if (decodedPath.contains("../") || decodedPath.contains("..\\")) {
 					return true;
+				}
+				if (decodedPath.contains("%")) {
+					// Guard against multiple levels of encoding
+					decodedPath = URLDecoder.decode(decodedPath, StandardCharsets.UTF_8.name());
+					if (decodedPath.contains("../") || decodedPath.contains("..\\")) {
+						return true;
+					}
 				}
 			}
 			catch (IllegalArgumentException ex) {
