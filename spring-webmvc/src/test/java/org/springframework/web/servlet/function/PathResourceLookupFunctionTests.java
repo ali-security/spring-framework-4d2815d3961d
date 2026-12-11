@@ -17,13 +17,19 @@
 package org.springframework.web.servlet.function;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Optional;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.web.testfixture.servlet.MockHttpServletRequest;
 
@@ -90,6 +96,43 @@ public class PathResourceLookupFunctionTests {
 		assertThat(result.isPresent()).isFalse();
 	}
 
+	@Test // CVE-2024-38816
+	public void fileSystemResourceAllowed(@TempDir Path tempDir) throws Exception {
+		PathResourceLookupFunction function = fileSystemLookupFunction(tempDir);
+
+		Optional<Resource> result = function.apply(fileSystemRequest("/resources/allowed.txt"));
+		assertThat(result.isPresent()).isTrue();
+
+		File expected = tempDir.resolve("static").resolve("allowed.txt").toFile();
+		assertThat(result.get().getFile().getCanonicalFile()).isEqualTo(expected.getCanonicalFile());
+	}
+
+	@Test // CVE-2024-38816
+	public void fileSystemResourceEncodedDuplicateSlashTraversal(@TempDir Path tempDir) throws Exception {
+		PathResourceLookupFunction function = fileSystemLookupFunction(tempDir);
+
+		// The request URI is decoded once by UrlPathHelper, leaving "%2F%2F..%2Fsecret.txt" for the
+		// lookup: "//../secret.txt" passes StringUtils.cleanPath() since ".." consumes the empty
+		// segment, while java.io.File collapses "//" and resolves "static/../secret.txt"
+		Optional<Resource> result = function.apply(fileSystemRequest("/resources/%252F%252F..%252Fsecret.txt"));
+		assertThat(result.isPresent()).isFalse();
+
+		result = function.apply(fileSystemRequest(
+				"/resources/%252F%252F..%252F%252F..%252F" + tempDir.getFileName() + "%252Fsecret.txt"));
+		assertThat(result.isPresent()).isFalse();
+	}
+
+	@Test // CVE-2024-38816
+	public void fileSystemResourceEncodedBackslashTraversal(@TempDir Path tempDir) throws Exception {
+		PathResourceLookupFunction function = fileSystemLookupFunction(tempDir);
+
+		Optional<Resource> result = function.apply(fileSystemRequest("/resources/%255C%255C..%255Csecret.txt"));
+		assertThat(result.isPresent()).isFalse();
+
+		result = function.apply(fileSystemRequest("/resources/%255C%252F..%255Csecret.txt"));
+		assertThat(result.isPresent()).isFalse();
+	}
+
 	@Test
 	public void composeResourceLookupFunction() throws Exception {
 		ClassPathResource defaultResource = new ClassPathResource("response.txt", getClass());
@@ -115,6 +158,19 @@ public class PathResourceLookupFunctionTests {
 		assertThat(result.isPresent()).isTrue();
 
 		assertThat(result.get().getFile()).isEqualTo(defaultResource.getFile());
+	}
+
+
+	private static PathResourceLookupFunction fileSystemLookupFunction(Path tempDir) throws IOException {
+		Path location = Files.createDirectory(tempDir.resolve("static"));
+		Files.write(location.resolve("allowed.txt"), "allowed".getBytes(StandardCharsets.UTF_8));
+		Files.write(tempDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
+		return new PathResourceLookupFunction("/resources/**", new FileSystemResource(location.toString() + "/"));
+	}
+
+	private static ServerRequest fileSystemRequest(String path) {
+		MockHttpServletRequest servletRequest = new MockHttpServletRequest("GET", path);
+		return new DefaultServerRequest(servletRequest, Collections.emptyList());
 	}
 
 }

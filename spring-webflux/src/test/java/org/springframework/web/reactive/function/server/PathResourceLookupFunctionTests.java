@@ -18,15 +18,22 @@ package org.springframework.web.reactive.function.server;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
+import org.springframework.http.HttpMethod;
 import org.springframework.web.testfixture.http.server.reactive.MockServerHttpRequest;
 import org.springframework.web.testfixture.server.MockServerWebExchange;
 
@@ -95,6 +102,51 @@ public class PathResourceLookupFunctionTests {
 				.verify();
 	}
 
+	@Test // CVE-2024-38816
+	public void fileSystemResourceAllowed(@TempDir Path tempDir) throws Exception {
+		PathResourceLookupFunction function = fileSystemLookupFunction(tempDir);
+
+		Mono<Resource> result = function.apply(fileSystemRequest("/resources/allowed.txt"));
+
+		File expected = tempDir.resolve("static").resolve("allowed.txt").toFile();
+		StepVerifier.create(result)
+				.expectNextMatches(resource -> {
+					try {
+						return expected.getCanonicalFile().equals(resource.getFile().getCanonicalFile());
+					}
+					catch (IOException ex) {
+						return false;
+					}
+				})
+				.expectComplete()
+				.verify();
+	}
+
+	@Test // CVE-2024-38816
+	public void fileSystemResourceEncodedDuplicateSlashTraversal(@TempDir Path tempDir) throws Exception {
+		PathResourceLookupFunction function = fileSystemLookupFunction(tempDir);
+
+		// "//../secret.txt" passes StringUtils.cleanPath() since ".." consumes the empty segment,
+		// while java.io.File collapses "//" and resolves "static/../secret.txt" outside the location
+		Mono<Resource> result = function.apply(fileSystemRequest("/resources/%2F%2F..%2Fsecret.txt"));
+		StepVerifier.create(result).expectComplete().verify();
+
+		result = function.apply(fileSystemRequest(
+				"/resources/%2F%2F..%2F%2F..%2F" + tempDir.getFileName() + "%2Fsecret.txt"));
+		StepVerifier.create(result).expectComplete().verify();
+	}
+
+	@Test // CVE-2024-38816
+	public void fileSystemResourceEncodedBackslashTraversal(@TempDir Path tempDir) throws Exception {
+		PathResourceLookupFunction function = fileSystemLookupFunction(tempDir);
+
+		Mono<Resource> result = function.apply(fileSystemRequest("/resources/%5C%5C..%5Csecret.txt"));
+		StepVerifier.create(result).expectComplete().verify();
+
+		result = function.apply(fileSystemRequest("/resources/%5C%2F..%5Csecret.txt"));
+		StepVerifier.create(result).expectComplete().verify();
+	}
+
 	@Test
 	public void composeResourceLookupFunction() throws Exception {
 		ClassPathResource defaultResource = new ClassPathResource("response.txt", getClass());
@@ -122,6 +174,20 @@ public class PathResourceLookupFunctionTests {
 				})
 				.expectComplete()
 				.verify();
+	}
+
+
+	private static PathResourceLookupFunction fileSystemLookupFunction(Path tempDir) throws IOException {
+		Path location = Files.createDirectory(tempDir.resolve("static"));
+		Files.write(location.resolve("allowed.txt"), "allowed".getBytes(StandardCharsets.UTF_8));
+		Files.write(tempDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
+		return new PathResourceLookupFunction("/resources/**", new FileSystemResource(location.toString() + "/"));
+	}
+
+	private static ServerRequest fileSystemRequest(String path) {
+		MockServerHttpRequest mockRequest =
+				MockServerHttpRequest.method(HttpMethod.GET, URI.create("https://localhost" + path)).build();
+		return new DefaultServerRequest(MockServerWebExchange.from(mockRequest), Collections.emptyList());
 	}
 
 }
